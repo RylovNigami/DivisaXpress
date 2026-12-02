@@ -282,7 +282,7 @@
 import { computed, defineComponent, ref, onMounted } from 'vue';
 import { useQuasar, copyToClipboard } from "quasar";
 import axios from 'axios';
-import langEs from 'quasar/lang/es'
+import langEs from 'quasar/lang/es';
 
 export default defineComponent({
   name: 'IndexComponent',
@@ -455,7 +455,6 @@ export default defineComponent({
     function calcularVariacion(actual, anterior) {
       const valActual = parseFloat(actual);
       const valAnterior = parseFloat(anterior);
-      console.log('calcularVariacion:', valActual, valAnterior);
 
       if (isNaN(valActual) || isNaN(valAnterior) || valAnterior === 0) {
         return { color: 'grey-5', symbol: 'mdi-equal', percent: '0.00%' };
@@ -476,17 +475,16 @@ export default defineComponent({
     function getVenezuelaDateStr(utcDateStr) {
       if (!utcDateStr) return '';
       const date = new Date(utcDateStr);
-      const options = {
+      const formatter = new Intl.DateTimeFormat('en-CA', {
         timeZone: 'America/Caracas',
         year: 'numeric',
         month: '2-digit',
         day: '2-digit'
-      };
-      const formatter = new Intl.DateTimeFormat('en-CA', options);
+      });
       return formatter.format(date);
     }
 
-    // Prioriza Fecha_capturada (fecha valor oficial BCV); si es NULL (registros viejos), usa fecha_consulta
+    // Prioriza Fecha_capturada (fecha valor oficial BCV); si es NULL, usa fecha_consulta
     function getBcvDateStr(item) {
       if (!item) return '';
       if (item.Fecha_capturada && /^\d{4}-\d{2}-\d{2}/.test(item.Fecha_capturada)) {
@@ -495,81 +493,117 @@ export default defineComponent({
       return getVenezuelaDateStr(item.fecha_consulta);
     }
 
+    // Devuelve el día calendario inmediatamente anterior (YYYY-MM-DD) sin desfases de zona horaria
+    function getPreviousDateStr(dateStr) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const date = new Date(Date.UTC(y, m - 1, d));
+      date.setUTCDate(date.getUTCDate() - 1);
+      return date.toISOString().slice(0, 10);
+    }
+
+    // Genera todos los días calendario continuos entre minDateStr y maxDateStr (orden descendente)
+    function generateContinuousDates(minDateStr, maxDateStr) {
+      const fechas = [];
+      const [minY, minM, minD] = minDateStr.split('-').map(Number);
+      const [maxY, maxM, maxD] = maxDateStr.split('-').map(Number);
+
+      const current = new Date(Date.UTC(maxY, maxM - 1, maxD));
+      const limit = new Date(Date.UTC(minY, minM - 1, minD));
+
+      while (current >= limit) {
+        fechas.push(current.toISOString().slice(0, 10));
+        current.setUTCDate(current.getUTCDate() - 1);
+      }
+
+      return fechas;
+    }
+
+    // Última tasa BCV vigente para cualquier fecha (fines de semana y lunes bancarios heredan la anterior)
+    function getBcvVigente(targetDateStr) {
+      return bcvHistory.value.find(item => getBcvDateStr(item) <= targetDateStr) || null;
+    }
+
+    // Última tasa Binance vigente para cualquier fecha
+    function getBinanceVigente(targetDateStr) {
+      return parallelHistory.value.find(item => getVenezuelaDateStr(item.fecha_consulta) <= targetDateStr) || null;
+    }
+
     // Actualiza los valores de pantalla según la fecha elegida en el selector
     function updateValuesForDate(dateStr) {
       if (!dateStr) return;
 
-      // 1. Binance: Busca la tasa registrada exactamente en esa fecha (o la anterior más reciente)
-      let binanceRecord = parallelHistory.value.find(item => {
-        return getVenezuelaDateStr(item.fecha_consulta) === dateStr;
-      });
+      const prevDateStr = getPreviousDateStr(dateStr);
 
-      if (!binanceRecord) {
-        binanceRecord = parallelHistory.value.find(item => {
-          return getVenezuelaDateStr(item.fecha_consulta) <= dateStr;
-        });
-      }
+      // 1. Binance (USDT)
+      const binanceRecord = getBinanceVigente(dateStr);
+      const prevBinanceVigente = getBinanceVigente(prevDateStr);
 
-      let prevBinanceRecord = null;
       if (binanceRecord) {
         const binanceDate = getVenezuelaDateStr(binanceRecord.fecha_consulta);
-        prevBinanceRecord = parallelHistory.value.find(item => {
-          return getVenezuelaDateStr(item.fecha_consulta) < binanceDate;
-        });
-
         consultHourParallel.value = binanceRecord.fecha_consulta;
-        ParallelValue.value = binanceRecord.usdt_ves.toFixed(2);
+        ParallelValue.value = Number(binanceRecord.usdt_ves).toFixed(2);
 
-        const varParallel = calcularVariacion(binanceRecord.usdt_ves, prevBinanceRecord?.usdt_ves);
+        // Si no hubo actualización de Binance ese día exacto, se hereda => 0.00% (=)
+        const varParallel = binanceDate === dateStr
+          ? calcularVariacion(binanceRecord.usdt_ves, prevBinanceVigente?.usdt_ves)
+          : { color: 'grey-5', symbol: 'mdi-equal', percent: '0.00%' };
+
         colorParallel.value = varParallel.color;
         symbolParallel.value = varParallel.symbol;
         percentParallel.value = varParallel.percent;
+      } else {
+        consultHourParallel.value = '';
+        ParallelValue.value = null;
+        colorParallel.value = 'grey-5';
+        symbolParallel.value = 'mdi-equal';
+        percentParallel.value = '0.00%';
       }
 
-      // 2. BCV: Busca la tasa cuya Fecha_capturada coincida con la fecha elegida (o la anterior más cercana)
-      let bcvRecord = bcvHistory.value.find(item => {
-        return getBcvDateStr(item) === dateStr;
-      });
+      // 2. Oficial BCV
+      const bcvRecord = getBcvVigente(dateStr);
+      const prevBcvVigente = getBcvVigente(prevDateStr);
 
-      if (!bcvRecord) {
-        bcvRecord = bcvHistory.value.find(item => {
-          return getBcvDateStr(item) <= dateStr;
-        });
-      }
-
-      let prevBcvRecord = null;
       if (bcvRecord) {
         const bcvDate = getBcvDateStr(bcvRecord);
-        // Si la tasa es heredada (fin de semana/feriado), se compara consigo misma para dar 0.00% (=)
-        if (bcvDate !== dateStr) {
-          prevBcvRecord = bcvRecord;
-        } else {
-          prevBcvRecord = bcvHistory.value.find(item => getBcvDateStr(item) < bcvDate);
-        }
-
         consultHourBcv.value = bcvRecord.fecha_consulta;
         bcvVigenciaDate.value = dateStr;
-        OfficialValue.value = bcvRecord.usd.toFixed(2);
+        OfficialValue.value = Number(bcvRecord.usd).toFixed(2);
 
-        const varBcv = calcularVariacion(bcvRecord.usd, prevBcvRecord?.usd);
+        // Si el BCV no actualizó ese día (fin de semana o feriado bancario), hereda la anterior => 0.00% (=)
+        const varBcv = bcvDate === dateStr
+          ? calcularVariacion(bcvRecord.usd, prevBcvVigente?.usd)
+          : { color: 'grey-5', symbol: 'mdi-equal', percent: '0.00%' };
+
         colorBcv.value = varBcv.color;
         symbolBcv.value = varBcv.symbol;
         percentBcv.value = varBcv.percent;
+      } else {
+        consultHourBcv.value = '';
+        bcvVigenciaDate.value = '';
+        OfficialValue.value = null;
+        colorBcv.value = 'grey-5';
+        symbolBcv.value = 'mdi-equal';
+        percentBcv.value = '0.00%';
       }
 
-      // 3. Promedio
-      if (OfficialValue.value && ParallelValue.value) {
-        const promActual = (parseFloat(OfficialValue.value) + parseFloat(ParallelValue.value)) / 2;
+      // 3. Promedio (calculado con los valores reales del día actual vs el día calendario anterior)
+      if (bcvRecord && binanceRecord) {
+        const promActual = (parseFloat(bcvRecord.usd) + parseFloat(binanceRecord.usdt_ves)) / 2;
         promedioValue.value = promActual.toFixed(2);
 
-        const promAnterior = (prevBcvRecord && prevBinanceRecord)
-          ? (parseFloat(prevBcvRecord.usd) + parseFloat(prevBinanceRecord.usdt_ves)) / 2
+        const promAnterior = (prevBcvVigente && prevBinanceVigente)
+          ? (parseFloat(prevBcvVigente.usd) + parseFloat(prevBinanceVigente.usdt_ves)) / 2
           : null;
 
         const varProm = calcularVariacion(promActual, promAnterior);
         colorPromedio.value = varProm.color;
         symbolPromedio.value = varProm.symbol;
         percentPromedio.value = varProm.percent;
+      } else {
+        promedioValue.value = null;
+        colorPromedio.value = 'grey-5';
+        symbolPromedio.value = 'mdi-equal';
+        percentPromedio.value = '0.00%';
       }
     }
 
@@ -591,37 +625,46 @@ export default defineComponent({
         });
 
         if (resBcv.status === 200 && resBinance.status === 200) {
-          bcvHistory.value = Array.isArray(resBcv.data) ? resBcv.data : (resBcv.data?.data || []);
-          parallelHistory.value = Array.isArray(resBinance.data) ? resBinance.data : (resBinance.data?.data || []);
+          const rawBcv = Array.isArray(resBcv.data) ? resBcv.data : (resBcv.data?.data || []);
+          const rawBinance = Array.isArray(resBinance.data) ? resBinance.data : (resBinance.data?.data || []);
+
+          // Ordenamiento estricto descendente para garantizar que .find(<= fecha) siempre tome la vigente más reciente
+          bcvHistory.value = [...rawBcv].sort((a, b) => {
+            const cmpDate = getBcvDateStr(b).localeCompare(getBcvDateStr(a));
+            if (cmpDate !== 0) return cmpDate;
+            return new Date(b.fecha_consulta) - new Date(a.fecha_consulta);
+          });
+
+          parallelHistory.value = [...rawBinance].sort((a, b) => {
+            return new Date(b.fecha_consulta) - new Date(a.fecha_consulta);
+          });
 
           const datesSet = new Set();
           const binanceDates = [];
 
-          // 1. Binance aporta sus fechas reales de captura
-          if (Array.isArray(parallelHistory.value)) {
-            parallelHistory.value.forEach(item => {
-              if (item && item.fecha_consulta) {
-                const localDate = getVenezuelaDateStr(item.fecha_consulta);
-                if (localDate) {
-                  datesSet.add(localDate);
-                  binanceDates.push(localDate);
-                }
+          parallelHistory.value.forEach(item => {
+            if (item && item.fecha_consulta) {
+              const localDate = getVenezuelaDateStr(item.fecha_consulta);
+              if (localDate) {
+                datesSet.add(localDate);
+                binanceDates.push(localDate);
               }
-            });
-          }
+            }
+          });
 
-          // 2. BCV aporta su Fecha_capturada (si ya existe el día siguiente, aparecerá en el selector)
-          if (Array.isArray(bcvHistory.value)) {
-            bcvHistory.value.forEach(item => {
-              const bcvDate = getBcvDateStr(item);
-              if (bcvDate) {
-                datesSet.add(bcvDate);
-              }
-            });
-          }
+          bcvHistory.value.forEach(item => {
+            const bcvDate = getBcvDateStr(item);
+            if (bcvDate) {
+              datesSet.add(bcvDate);
+            }
+          });
 
-          // Ordenamos todas las fechas disponibles de mayor a menor
-          const sortedDates = Array.from(datesSet).sort().reverse();
+          const rawSortedDates = Array.from(datesSet).sort();
+
+          // Rellenamos todos los días calendario continuos para que nunca falte un lunes bancario ni feriado
+          const sortedDates = rawSortedDates.length > 0
+            ? generateContinuousDates(rawSortedDates[0], rawSortedDates[rawSortedDates.length - 1])
+            : [];
 
           availableDates.value = sortedDates.map(dateStr => {
             const [year, month, day] = dateStr.split('-');
@@ -635,10 +678,9 @@ export default defineComponent({
 
           if (availableDates.value.length > 0) {
             const todayVenezuela = getVenezuelaDateStr(new Date().toISOString());
-            const sortedBinanceDates = binanceDates.sort().reverse();
+            const sortedBinanceDates = [...binanceDates].sort().reverse();
             const currentDayBinance = sortedBinanceDates.length > 0 ? sortedBinanceDates[0] : null;
 
-            // Prioridad al iniciar: 1) Hoy en Venezuela si existe registro, 2) Último día de Binance, 3) Primera fecha disponible
             if (sortedDates.includes(todayVenezuela)) {
               selectedDate.value = todayVenezuela;
             } else if (currentDayBinance && sortedDates.includes(currentDayBinance)) {
