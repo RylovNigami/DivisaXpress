@@ -64,7 +64,7 @@ export default defineConfig((ctx) => {
 
       // 'packager' genera una carpeta portable lista para ejecutar (.exe)
       // 'builder' genera un instalador de Windows (.exe)
-      bundler: 'packager',
+      bundler: 'builder',
 
       packager: {
         // Opciones adicionales de electron-packager si las necesitas
@@ -74,7 +74,15 @@ export default defineConfig((ctx) => {
         appId: 'app.rylovtech.divisaxpress',
         productName: 'DivisaXpress',
         win: {
-          target: 'nsis'
+          target: 'nsis',
+          icon: 'src-electron/icons/icon.ico' // Asegúrate de tener un .ico aquí (256x256)
+        },
+        nsis: {
+          oneClick: false,
+          allowToChangeInstallationDirectory: true,
+          createDesktopShortcut: true,
+          createStartMenuShortcut: true,
+          shortcutName: 'DivisaXpress'
         }
       }
     },

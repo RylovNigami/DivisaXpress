@@ -3,7 +3,7 @@
   <div v-if="initialLoading" class="fullscreen flex flex-center bg-black text-white" style="z-index: 9999;">
     <div class="text-center">
       <q-avatar size="80px" class="q-mb-md spinner-bounce">
-        <img src="/MainLogo.png">
+        <img src="MainLogo.png">
       </q-avatar>
 
       <div class="text-h6 text-weight-bold">DivisaXpress</div>
